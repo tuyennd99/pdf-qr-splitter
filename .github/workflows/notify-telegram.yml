@@ -16,6 +16,7 @@ permissions:
 jobs:
   notify:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Send Telegram release notification
         env:
@@ -29,6 +30,7 @@ jobs:
           CUSTOM_MESSAGE: ${{ inputs.custom_message }}
         run: |
           python3 - <<'PY'
+          import http.client
           import json
           import os
           import sys
@@ -37,13 +39,15 @@ jobs:
 
           MAX_LEN = 4000
 
-          def fail(msg: str) -> None:
-              print(f"ERROR: {msg}", file=sys.stderr)
-              sys.exit(1)
-
           token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
           chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
           thread_id_raw = os.environ.get("TELEGRAM_THREAD_ID", "").strip()
+
+          def fail(msg: str) -> None:
+              safe = msg.replace(token, "<REDACTED>") if token else msg
+              print(f"ERROR: {safe}", file=sys.stderr)
+              sys.exit(1)
+
           if not token:
               fail("Missing secret TELEGRAM_BOT_TOKEN.")
           if not chat_id:
@@ -62,11 +66,21 @@ jobs:
                       "User-Agent": "pdf-qr-splitter-telegram-notify",
                   },
               )
-              with urllib.request.urlopen(req, timeout=20) as resp:
-                  return json.loads(resp.read().decode("utf-8"))
+              try:
+                  with urllib.request.urlopen(req, timeout=20) as resp:
+                      return json.loads(resp.read().decode("utf-8"))
+              except urllib.error.HTTPError as e:
+                  err_body = e.read().decode("utf-8", errors="replace")
+                  fail(f"GitHub API HTTP {e.code}: {err_body}")
+              except (urllib.error.URLError, TimeoutError, http.client.HTTPException) as e:
+                  fail(f"GitHub API error: {e}")
 
           def build_release_message(release: dict, repo: str) -> str:
-              title = (release.get("name") or release.get("tag_name") or "Bản cập nhật mới").strip()
+              title = (
+                  (release.get("name") or "").strip()
+                  or (release.get("tag_name") or "").strip()
+                  or "Bản cập nhật mới"
+              )
               tag = (release.get("tag_name") or "").strip()
               body = (release.get("body") or "").strip()
               release_url = (release.get("html_url") or f"https://github.com/{repo}/releases/latest").strip()
@@ -112,9 +126,12 @@ jobs:
           }
           if thread_id_raw:
               try:
-                  payload["message_thread_id"] = int(thread_id_raw)
+                  thread_id = int(thread_id_raw)
               except ValueError:
-                  fail("Secret TELEGRAM_THREAD_ID must be an integer.")
+                  fail("Secret TELEGRAM_THREAD_ID must be a positive integer.")
+              if thread_id <= 0:
+                  fail("Secret TELEGRAM_THREAD_ID must be a positive integer.")
+              payload["message_thread_id"] = thread_id
 
           url = f"https://api.telegram.org/bot{token}/sendMessage"
           data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -132,6 +149,8 @@ jobs:
               fail(f"Telegram API HTTP {e.code}: {err_body}")
           except urllib.error.URLError as e:
               fail(f"Telegram API network error: {e.reason}")
+          except (TimeoutError, http.client.HTTPException) as e:
+              fail(f"Telegram API transport error: {e}")
 
           if not result.get("ok"):
               fail(f"Telegram API error: {result.get('description', result)}")
