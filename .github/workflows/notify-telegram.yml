@@ -1,0 +1,141 @@
+name: Notify Telegram on Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      custom_message:
+        description: "Tin nhắn thử tùy chọn (để trống để gửi theo bản release mới nhất)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send Telegram release notification
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_THREAD_ID: ${{ secrets.TELEGRAM_THREAD_ID }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_EVENT_PATH: ${{ github.event_path }}
+          CUSTOM_MESSAGE: ${{ inputs.custom_message }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          import urllib.error
+          import urllib.request
+
+          MAX_LEN = 4000
+
+          def fail(msg: str) -> None:
+              print(f"ERROR: {msg}", file=sys.stderr)
+              sys.exit(1)
+
+          token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+          chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+          thread_id_raw = os.environ.get("TELEGRAM_THREAD_ID", "").strip()
+          if not token:
+              fail("Missing secret TELEGRAM_BOT_TOKEN.")
+          if not chat_id:
+              fail("Missing secret TELEGRAM_CHAT_ID.")
+
+          def load_release() -> dict:
+              if os.environ.get("GITHUB_EVENT_NAME") == "release":
+                  with open(os.environ["GITHUB_EVENT_PATH"], "r", encoding="utf-8") as f:
+                      return json.load(f).get("release") or {}
+              repo = os.environ["GITHUB_REPOSITORY"]
+              req = urllib.request.Request(
+                  f"https://api.github.com/repos/{repo}/releases/latest",
+                  headers={
+                      "Accept": "application/vnd.github+json",
+                      "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
+                      "User-Agent": "pdf-qr-splitter-telegram-notify",
+                  },
+              )
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          def build_release_message(release: dict, repo: str) -> str:
+              title = (release.get("name") or release.get("tag_name") or "Bản cập nhật mới").strip()
+              tag = (release.get("tag_name") or "").strip()
+              body = (release.get("body") or "").strip()
+              release_url = (release.get("html_url") or f"https://github.com/{repo}/releases/latest").strip()
+              exe_url = (
+                  f"https://github.com/{repo}/releases/download/{tag}/PDFQRSplitter-V2.exe"
+                  if tag
+                  else f"https://github.com/{repo}/releases/latest/download/PDFQRSplitter-V2.exe"
+              )
+              for asset in release.get("assets") or []:
+                  if (asset.get("name") or "").lower().endswith(".exe") and asset.get("browser_download_url"):
+                      exe_url = asset["browser_download_url"]
+                      break
+
+              header = f"Có bản cập nhật mới: {title}"
+              footer = (
+                  f"Tải trực tiếp: {exe_url}\n"
+                  f"Chi tiết: {release_url}\n"
+                  "Đã cài bản V2: mở app để tự cập nhật."
+              )
+              if not body:
+                  return f"{header}\n\n{footer}"[:MAX_LEN]
+
+              prefix = f"{header}\n\nNội dung cập nhật:\n"
+              suffix = f"\n\n{footer}"
+              budget = MAX_LEN - len(prefix) - len(suffix)
+              if budget < 20:
+                  return f"{header}\n\n{footer}"[:MAX_LEN]
+              if len(body) > budget:
+                  body = body[: budget - 3].rstrip() + "..."
+              return f"{prefix}{body}{suffix}"
+
+          custom = os.environ.get("CUSTOM_MESSAGE", "").strip()
+          if custom:
+              text = custom[:MAX_LEN]
+          else:
+              release = load_release()
+              text = build_release_message(release, os.environ["GITHUB_REPOSITORY"])
+
+          payload = {
+              "chat_id": chat_id,
+              "text": text,
+              "link_preview_options": {"is_disabled": True},
+          }
+          if thread_id_raw:
+              try:
+                  payload["message_thread_id"] = int(thread_id_raw)
+              except ValueError:
+                  fail("Secret TELEGRAM_THREAD_ID must be an integer.")
+
+          url = f"https://api.telegram.org/bot{token}/sendMessage"
+          data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+          req = urllib.request.Request(
+              url,
+              data=data,
+              headers={"Content-Type": "application/json; charset=utf-8"},
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  result = json.loads(resp.read().decode("utf-8"))
+          except urllib.error.HTTPError as e:
+              err_body = e.read().decode("utf-8", errors="replace")
+              fail(f"Telegram API HTTP {e.code}: {err_body}")
+          except urllib.error.URLError as e:
+              fail(f"Telegram API network error: {e.reason}")
+
+          if not result.get("ok"):
+              fail(f"Telegram API error: {result.get('description', result)}")
+
+          msg_id = (result.get("result") or {}).get("message_id")
+          print(f"Sent Telegram notification successfully (message_id={msg_id}).")
+          PY
