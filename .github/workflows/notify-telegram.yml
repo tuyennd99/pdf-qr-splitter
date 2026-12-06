@@ -76,41 +76,11 @@ jobs:
                   fail(f"GitHub API error: {e}")
 
           def build_release_message(release: dict, repo: str) -> str:
-              title = (
-                  (release.get("name") or "").strip()
-                  or (release.get("tag_name") or "").strip()
-                  or "Bản cập nhật mới"
-              )
               tag = (release.get("tag_name") or "").strip()
-              body = (release.get("body") or "").strip()
-              release_url = (release.get("html_url") or f"https://github.com/{repo}/releases/latest").strip()
-              exe_url = (
-                  f"https://github.com/{repo}/releases/download/{tag}/PDFQRSplitter-V2.exe"
-                  if tag
-                  else f"https://github.com/{repo}/releases/latest/download/PDFQRSplitter-V2.exe"
-              )
-              for asset in release.get("assets") or []:
-                  if (asset.get("name") or "").lower().endswith(".exe") and asset.get("browser_download_url"):
-                      exe_url = asset["browser_download_url"]
-                      break
-
-              header = f"Có bản cập nhật mới: {title}"
-              footer = (
-                  f"Tải trực tiếp: {exe_url}\n"
-                  f"Chi tiết: {release_url}\n"
-                  "Đã cài bản V2: mở app để tự cập nhật."
-              )
-              if not body:
-                  return f"{header}\n\n{footer}"[:MAX_LEN]
-
-              prefix = f"{header}\n\nNội dung cập nhật:\n"
-              suffix = f"\n\n{footer}"
-              budget = MAX_LEN - len(prefix) - len(suffix)
-              if budget < 20:
-                  return f"{header}\n\n{footer}"[:MAX_LEN]
-              if len(body) > budget:
-                  body = body[: budget - 3].rstrip() + "..."
-              return f"{prefix}{body}{suffix}"
+              if tag:
+                  return f"Có bản cập nhật mới {tag}"
+              title = (release.get("name") or "").strip()
+              return f"Có bản cập nhật mới {title}".strip() if title else "Có bản cập nhật mới"
 
           custom = os.environ.get("CUSTOM_MESSAGE", "").strip()
           if custom:
